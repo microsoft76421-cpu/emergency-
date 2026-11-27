@@ -691,258 +691,76 @@
 
 </main>
 
-<script>
-    // ============================================================
-    // ⚠️ IMPORTANT: CHANGE THIS TO YOUR RENDER BACKEND URL
-    // ============================================================
-    const API_URL = "https://emergency-location-1.onrender.com/api/v1/alert";
-    // Example: "https://emergency-rescue-api.onrender.com/api/v1/alert"
+async function triggerSOS() {
+    const btn = document.getElementById("sosBtn");
+    const name = document.getElementById("userName").value.trim();
+    const phone = document.getElementById("contactPhone").value.trim();
+    const type = document.getElementById("emergencyType").value;
+    const medicalInfo = document.getElementById("medicalInfo").value.trim() || "N/A";
 
-    const GATEWAY_SMS_NUMBER = "+18005550199";
-
-    // ============================================================
-    // SELECT EMERGENCY TYPE
-    // ============================================================
-    function selectEmergencyType(card) {
-        document.querySelectorAll(".type-card").forEach(item => {
-            item.classList.remove("active");
-        });
-
-        card.classList.add("active");
-        const type = card.dataset.type;
-        document.getElementById("emergencyType").value = type;
-        document.getElementById("summaryType").innerText = getEmergencyLabel(type);
+    if (!name) {
+        showStatus("error", "Missing information", "Please enter your full name before sending the SOS alert.", "⚠️");
+        return;
     }
 
-    function getEmergencyLabel(type) {
-        const labels = {
-            Medical: "Medical Emergency",
-            Fire: "Fire / Explosion",
-            Accident: "Vehicle Accident",
-            Kidnapping: "Kidnapping / Assault"
-        };
-        return labels[type] || type;
+    if (!phone) {
+        showStatus("error", "Missing information", "Please enter a contact phone number before sending the alert.", "⚠️");
+        return;
     }
 
-    // ============================================================
-    // LIVE SUMMARY
-    // ============================================================
-    document.getElementById("contactPhone").addEventListener("input", function() {
-        document.getElementById("summaryPhone").innerText = this.value.trim() || "Not provided";
-    });
+    btn.disabled = true;
+    showStatus("warning", "Acquiring location", "Please allow location access when your browser asks.", "📍");
+    updateGPSStatus("Requesting GPS...", "warning");
 
-    // ============================================================
-    // TRIGGER SOS
-    // ============================================================
-    async function triggerSOS() {
-        const btn = document.getElementById("sosBtn");
-        const name = document.getElementById("userName").value.trim();
-        const phone = document.getElementById("contactPhone").value.trim();
-        const type = document.getElementById("emergencyType").value;
-        const medicalInfo = document.getElementById("medicalInfo").value.trim() || "N/A";
+    if (!navigator.geolocation) {
+        showStatus("error", "GPS not supported", "Your browser does not support location services.", "⚠️");
+        btn.disabled = false;
+        return;
+    }
 
-        if (!name) {
-            showStatus("error", "Missing information", "Please enter your full name before sending the SOS alert.", "⚠️");
-            return;
-        }
+    navigator.geolocation.getCurrentPosition(
+        async function(position) {
+            const lat = position.coords.latitude;
+            const lon = position.coords.longitude;
+            const accuracy = position.coords.accuracy;
 
-        if (!phone) {
-            showStatus("error", "Missing information", "Please enter a contact phone number before sending the alert.", "⚠️");
-            return;
-        }
+            updateGPSStatus("GPS acquired", "success");
+            document.getElementById("locationText").innerText =
+                `${lat.toFixed(6)}, ${lon.toFixed(6)} · ±${Math.round(accuracy)}m`;
+            document.getElementById("summaryGPS").innerText =
+                `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
 
-        btn.disabled = true;
-        showStatus("warning", "Acquiring location", "Attempting to obtain your current GPS coordinates.", "📍");
-        updateGPSStatus("Acquiring GPS...", "warning");
-
-        if (!navigator.geolocation) {
-            const payload = createPayload(0, 0, 0, name, type, phone, medicalInfo);
-            updateGPSStatus("Unavailable", "error");
+            const payload = createPayload(lat, lon, accuracy, name, type, phone, medicalInfo);
             await sendPayload(payload);
             btn.disabled = false;
-            return;
-        }
+        },
+        async function(error) {
+            console.warn("GPS error:", error);
 
-        navigator.geolocation.getCurrentPosition(
-            async function(position) {
-                const lat = position.coords.latitude;
-                const lon = position.coords.longitude;
-                const accuracy = position.coords.accuracy;
+            let reason = "Unknown error";
+            if (error.code === 1) reason = "Permission denied – user blocked location";
+            if (error.code === 2) reason = "Position unavailable";
+            if (error.code === 3) reason = "Timeout – GPS took too long";
 
-                updateGPSStatus("GPS acquired", "success");
-                document.getElementById("locationText").innerText =
-                    `${lat.toFixed(6)}, ${lon.toFixed(6)} · ±${Math.round(accuracy)}m`;
-                document.getElementById("summaryGPS").innerText =
-                    `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-
-                const payload = createPayload(lat, lon, accuracy, name, type, phone, medicalInfo);
-                await sendPayload(payload);
-                btn.disabled = false;
-            },
-            async function(error) {
-                console.warn("GPS error:", error);
-                updateGPSStatus("GPS unavailable", "warning");
-                document.getElementById("locationText").innerText =
-                    "Location unavailable — sending alert without GPS";
-
-                const payload = createPayload(0, 0, 0, name, type, phone, medicalInfo);
-                await sendPayload(payload);
-                btn.disabled = false;
-            },
-            {
-                enableHighAccuracy: true,
-                timeout: 8000,
-                maximumAge: 0
-            }
-        );
-    }
-
-    // ============================================================
-    // CREATE PAYLOAD
-    // ============================================================
-    function createPayload(lat, lon, accuracy, name, type, phone, medicalInfo) {
-        return {
-            user_name: name,
-            contact_phone: phone,
-            emergency_type: type,
-            latitude: lat,
-            longitude: lon,
-            accuracy: accuracy,
-            medical_info: medicalInfo,
-            timestamp: new Date().toISOString()
-        };
-    }
-
-    // ============================================================
-    // SEND TO FASTAPI
-    // ============================================================
-    async function sendPayload(payload) {
-        showStatus("warning", "Dispatching emergency alert", "Connecting to the Emergency Rescue API.", "📡");
-
-        try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-            const response = await fetch(API_URL, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json"
-                },
-                body: JSON.stringify(payload),
-                signal: controller.signal
-            });
-
-            clearTimeout(timeoutId);
-
-            let data = null;
-            try {
-                data = await response.json();
-            } catch (error) {
-                console.warn("Response was not JSON.");
-            }
-
-            console.log("Emergency API response:", response.status, data);
-
-            if (response.ok) {
-                showStatus(
-                    "success",
-                    "SOS alert dispatched",
-                    "Your emergency alert was successfully received by the Emergency Rescue API.",
-                    "✓"
-                );
-                return;
-            }
-
-            throw new Error(`Server returned HTTP ${response.status}`);
-        } catch (error) {
-            console.error("Emergency API error:", error);
+            updateGPSStatus("GPS failed", "error");
+            document.getElementById("locationText").innerText = `Location failed: ${reason}`;
 
             showStatus(
                 "error",
-                "Server unavailable",
-                "The Emergency Rescue API could not be reached. Use an alternative dispatch method below.",
+                "Could not get location",
+                `${reason}. Please turn on Location Services and allow permission, then try again.`,
                 "⚠️"
             );
 
-            setupFallbackOptions(payload);
+            // Do NOT send the alert with 0,0
+            btn.disabled = false;
+        },
+        {
+            enableHighAccuracy: true,
+            timeout: 20000,          // increased from 8s to 20s
+            maximumAge: 0
         }
-    }
-
-    // ============================================================
-    // FALLBACK DISPATCH
-    // ============================================================
-    function setupFallbackOptions(payload) {
-        const fallbackBox = document.getElementById("fallbackBox");
-        const links = document.getElementById("fallbackLinks");
-
-        const hasLocation = payload.latitude !== 0 && payload.longitude !== 0;
-        const mapsLink = hasLocation
-            ? `https://www.google.com/maps?q=${payload.latitude},${payload.longitude}`
-            : "Location unavailable";
-
-        const telegramText =
-            `🚨 EMERGENCY ALERT 🚨\n` +
-            `Name: ${payload.user_name}\n` +
-            `Type: ${getEmergencyLabel(payload.emergency_type)}\n` +
-            `Phone: ${payload.contact_phone}\n` +
-            `Medical/Info: ${payload.medical_info}\n` +
-            `Location: ${mapsLink}`;
-
-        const telegramUri =
-            `https://t.me/share/url?url=${encodeURIComponent(mapsLink)}&text=${encodeURIComponent(telegramText)}`;
-
-        const smsText =
-            `EMG|${payload.emergency_type}|` +
-            `${Number(payload.latitude).toFixed(4)}|` +
-            `${Number(payload.longitude).toFixed(4)}|` +
-            `${Math.round(payload.accuracy)}|` +
-            `${payload.user_name}|` +
-            `${payload.contact_phone}|` +
-            `${payload.medical_info}`;
-
-        const smsUri = `sms:${GATEWAY_SMS_NUMBER}?body=${encodeURIComponent(smsText)}`;
-
-        links.innerHTML = `
-            <a href="${telegramUri}" target="_blank" rel="noopener noreferrer" class="telegram-btn">
-                ✈️ SEND VIA TELEGRAM
-            </a>
-            <a href="${smsUri}" class="sms-btn">
-                💬 SEND VIA SMS
-            </a>
-        `;
-
-        fallbackBox.style.display = "block";
-    }
-
-    // ============================================================
-    // STATUS DISPLAY
-    // ============================================================
-    function showStatus(type, title, message, symbol) {
-        const panel = document.getElementById("statusPanel");
-        panel.className = `panel status-panel status-${type}`;
-        panel.style.display = "block";
-
-        document.getElementById("statusSymbol").innerText = symbol;
-        document.getElementById("statusTitle").innerText = title;
-        document.getElementById("statusText").innerText = message;
-    }
-
-    // ============================================================
-    // GPS STATUS
-    // ============================================================
-    function updateGPSStatus(text, type) {
-        const element = document.getElementById("gpsStatus");
-        element.innerText = text;
-
-        if (type === "success") {
-            element.style.color = "var(--success)";
-        } else if (type === "error") {
-            element.style.color = "var(--danger)";
-        } else {
-            element.style.color = "var(--warning)";
-        }
-    }
-</script>
-
+    );
+}
 </body>
 </html>
